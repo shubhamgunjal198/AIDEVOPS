@@ -35,13 +35,12 @@ get_cpu_utilization() {
     # This uses the 1-minute load average divided by number of CPUs
     local load_avg=$(awk '{print $1}' /proc/loadavg)
     local cpu_count=$(nproc)
-    local cpu_usage=$(echo "scale=2; ($load_avg / $cpu_count) * 100" | bc)
-    
-    # Cap at 100% if it exceeds
-    if (( $(echo "$cpu_usage > 100" | bc -l) )); then
-        cpu_usage=100
-    fi
-    
+    local cpu_usage=$(awk -v load="$load_avg" -v cpus="$cpu_count" 'BEGIN {
+        usage = (load / cpus) * 100
+        if (usage > 100) usage = 100
+        printf "%.2f", usage
+    }')
+
     echo "$cpu_usage"
 }
 
@@ -51,14 +50,15 @@ get_cpu_utilization() {
 ################################################################################
 get_memory_utilization() {
     # Extract memory information from /proc/meminfo
-    local mem_info=$(cat /proc/meminfo | grep -E '^MemTotal|^MemAvailable')
-    local mem_total=$(echo "$mem_info" | grep MemTotal | awk '{print $2}')
-    local mem_available=$(echo "$mem_info" | grep MemAvailable | awk '{print $2}')
-    
-    # Calculate used memory
+    local mem_total=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+    local mem_available=$(grep MemAvailable /proc/meminfo | awk '{print $2}')
+
+    # Calculate used memory and percentage
     local mem_used=$((mem_total - mem_available))
-    local mem_usage=$(echo "scale=2; ($mem_used / $mem_total) * 100" | bc)
-    
+    local mem_usage=$(awk -v used="$mem_used" -v total="$mem_total" 'BEGIN {
+        printf "%.2f", (used / total) * 100
+    }')
+
     echo "$mem_usage"
 }
 
@@ -81,15 +81,17 @@ determine_health_status() {
     local cpu=$1
     local memory=$2
     local disk=$3
-    
-    # Check if any parameter exceeds the threshold
-    if (( $(echo "$cpu > $HEALTH_THRESHOLD" | bc -l) )) || \
-       (( $(echo "$memory > $HEALTH_THRESHOLD" | bc -l) )) || \
-       (( $(echo "$disk > $HEALTH_THRESHOLD" | bc -l) )); then
-        return 1  # Not healthy
-    else
-        return 0  # Healthy
-    fi
+
+    # Check if any parameter exceeds the threshold using awk
+    local result=$(awk -v cpu="$cpu" -v mem="$memory" -v disk="$disk" -v threshold="$HEALTH_THRESHOLD" 'BEGIN {
+        if (cpu > threshold || mem > threshold || disk > threshold) {
+            print "1"
+        } else {
+            print "0"
+        }
+    }')
+
+    return "$result"
 }
 
 ################################################################################
@@ -118,21 +120,21 @@ print_health_status() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     
     printf "CPU Utilization:     %6.2f%% ", $cpu
-    if (( $(echo "$cpu > $HEALTH_THRESHOLD" | bc -l) )); then
+    if awk -v val="$cpu" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "${RED}[CRITICAL]${NC}"
     else
         echo -e "${GREEN}[OK]${NC}"
     fi
-    
+
     printf "Memory Utilization:  %6.2f%% ", $memory
-    if (( $(echo "$memory > $HEALTH_THRESHOLD" | bc -l) )); then
+    if awk -v val="$memory" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "${RED}[CRITICAL]${NC}"
     else
         echo -e "${GREEN}[OK]${NC}"
     fi
-    
+
     printf "Disk Utilization:    %6.2f%% ", $disk
-    if (( $(echo "$disk > $HEALTH_THRESHOLD" | bc -l) )); then
+    if awk -v val="$disk" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "${RED}[CRITICAL]${NC}"
     else
         echo -e "${GREEN}[OK]${NC}"
@@ -155,8 +157,8 @@ print_explanation() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
     
-    echo "📊 CPU Utilization: ${cpu}%"
-    if (( $(echo "$cpu > $HEALTH_THRESHOLD" | bc -l) )); then
+    echo "CPU Utilization: ${cpu}%"
+    if awk -v val="$cpu" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "   ${RED}Status: CRITICAL${NC}"
         echo "   Reason: CPU utilization exceeds the healthy threshold of ${HEALTH_THRESHOLD}%"
         echo "   Action: Consider investigating running processes, stopping unnecessary"
@@ -166,9 +168,9 @@ print_explanation() {
         echo "   Reason: CPU utilization is within healthy limits (below ${HEALTH_THRESHOLD}%)"
     fi
     echo ""
-    
-    echo "💾 Memory Utilization: ${memory}%"
-    if (( $(echo "$memory > $HEALTH_THRESHOLD" | bc -l) )); then
+
+    echo "Memory Utilization: ${memory}%"
+    if awk -v val="$memory" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "   ${RED}Status: CRITICAL${NC}"
         echo "   Reason: Memory utilization exceeds the healthy threshold of ${HEALTH_THRESHOLD}%"
         echo "   Action: Check for memory leaks, terminate unnecessary processes, or"
@@ -178,9 +180,9 @@ print_explanation() {
         echo "   Reason: Memory utilization is within healthy limits (below ${HEALTH_THRESHOLD}%)"
     fi
     echo ""
-    
-    echo "💿 Disk Space Utilization: ${disk}%"
-    if (( $(echo "$disk > $HEALTH_THRESHOLD" | bc -l) )); then
+
+    echo "Disk Space Utilization: ${disk}%"
+    if awk -v val="$disk" -v threshold="$HEALTH_THRESHOLD" 'BEGIN { exit !(val > threshold) }'; then
         echo -e "   ${RED}Status: CRITICAL${NC}"
         echo "   Reason: Disk utilization exceeds the healthy threshold of ${HEALTH_THRESHOLD}%"
         echo "   Action: Clean up unnecessary files, remove old logs, expand disk space,"
@@ -191,7 +193,7 @@ print_explanation() {
     fi
     echo ""
     
-    echo "ℹ️  Health Threshold: ${HEALTH_THRESHOLD}%"
+    echo "Health Threshold: ${HEALTH_THRESHOLD}%"
     echo "   Definition: VM is considered HEALTHY if all metrics are below ${HEALTH_THRESHOLD}%"
     echo "              and NOT HEALTHY if any metric exceeds ${HEALTH_THRESHOLD}%"
     echo ""
